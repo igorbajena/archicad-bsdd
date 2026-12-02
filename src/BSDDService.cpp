@@ -218,7 +218,7 @@ namespace BSDDService {
 
 		const std::wstring host = L"api.bsdd.buildingsmart.org";
 		const std::wstring path =
-			std::wstring(L"/api/Dictionary/v1?IncludeTestDictionaries=false&Offset=0&Limit=") +
+			std::wstring(L"/api/Dictionary/v1?IncludeTestDictionaries=true&Offset=0&Limit=") +
 			std::to_wstring(limit);
 
 		WinHttpHandle session(
