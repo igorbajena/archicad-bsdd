@@ -1,5 +1,8 @@
 #include "BSDDPalette.hpp"
 
+#include <chrono>
+#include <utility>
+
 static const GS::Guid paletteGuid("{A1D8F7F2-3D56-4D98-90B1-0C8F7D2E4B11}");
 
 GS::Ref<BSDDPalette> BSDDPalette::instance;
@@ -25,7 +28,7 @@ static GS::UniString ToLowerCopy(const GS::UniString& input)
 	return result;
 }
 
-static void AppendMetadataLine(GS::Array<GS::UniString>& lines, const char* label, const GS::UniString& value)
+static void AppendMetadataLine(GS::Array<GS::UniString>& lines, const GS::UniString& label, const GS::UniString& value)
 {
 	if (value.IsEmpty()) {
 		return;
@@ -43,34 +46,48 @@ BSDDPalette::BSDDPalette() :
 	bottomSeparator(GetReference(), BottomSeparatorId),
 	searchEdit(GetReference(), SearchEditId),
 	dictionaryFilterEdit(GetReference(), DictionaryFilterEditId),
+	dictionaryContext(GetReference(), DictionaryContextId),
 	resultsCaption(GetReference(), ResultsCaptionId),
 	resultsList(GetReference(), ResultsListId),
 	metadataCaption(GetReference(), MetadataCaptionId),
 	metadataList(GetReference(), MetadataListId),
+	classDetails(*this, metadataList.GetRect(), DG::MultiLineEdit::HVScroll,
+		DG::EditControl::Frame, DG::EditControl::Update, DG::EditControl::ReadOnly),
+	statusText(GetReference(), StatusTextId),
 	searchButton(GetReference(), SearchButtonId),
 	clearButton(GetReference(), ClearButtonId),
-	hideButton(GetReference(), HideButtonId)
+	hideButton(GetReference(), HideButtonId),
+	dictionariesButton(GetReference(), DictionariesButtonId),
+	moreButton(GetReference(), MoreButtonId)
 {
 	ACAPI_ProjectOperation_CatchProjectEvent(APINotify_Quit, NotificationHandler);
 
 	Attach(*this);
 	resultsList.Attach(*this);
+	searchEdit.Attach(*this);
 	dictionaryFilterEdit.Attach(*this);
 	searchButton.Attach(*this);
 	clearButton.Attach(*this);
 	hideButton.Attach(*this);
 
-	lastDictionaryFilterText = "";
+	dictionariesButton.Attach(*this);
+	moreButton.Attach(*this);
 
+	SetView(ResultMode::None);
+	UpdateSearchControls();
+	EnableIdleEvent(true);
 	BeginEventProcessing();
 }
 
 BSDDPalette::~BSDDPalette()
 {
+	moreButton.Detach(*this);
+	dictionariesButton.Detach(*this);
 	hideButton.Detach(*this);
 	clearButton.Detach(*this);
 	searchButton.Detach(*this);
 	dictionaryFilterEdit.Detach(*this);
+	searchEdit.Detach(*this);
 	resultsList.Detach(*this);
 	Detach(*this);
 
@@ -122,53 +139,52 @@ void BSDDPalette::SetMenuItemCheckedState(bool isChecked)
 
 void BSDDPalette::EnsureDictionariesLoaded()
 {
-	if (isLoadingDictionaries || !currentDictionaries.IsEmpty()) {
+	if (!currentDictionaries.IsEmpty() || dictionaryFuture.valid()) {
 		return;
 	}
 
-	isLoadingDictionaries = true;
-
-	currentSearchResults.Clear();
-	currentMode = ResultMode::None;
-	lastDictionaryFilterText = ToLowerCopy(dictionaryFilterEdit.GetText());
-
+	SetView(ResultMode::None);
 	ClearResultsList();
-	UpdateResultsCaption(0);
-	ClearMetadata();
+	ClearMetadataList();
+	statusText.SetText("Loading dictionaries...");
+	UpdateSearchControls();
 
-	GS::Array<GS::UniString> loadingLines;
-	loadingLines.Push("Loading dictionaries...");
-	SetMetadataLines(loadingLines);
+	try {
+		dictionaryFuture = std::async(std::launch::async, [] {
+			DictionaryReply reply;
+			try {
+				reply.success = BSDDService::TryLoadDictionaries(reply.dictionaries, reply.errorMessage, 1000);
+			}
+			catch (...) {
+				reply.errorMessage = "Dictionary loading could not be completed.";
+			}
+			return reply;
+		});
+	}
+	catch (...) {
+		statusText.SetText("Could not start loading dictionaries. Use Dictionaries to retry.");
+	}
+	UpdateSearchControls();
+}
 
-	GS::UniString errorMessage;
-	GS::Array<BSDDService::DictionaryInfo> loadedDictionaries;
-
-	if (!BSDDService::TryLoadDictionaries(loadedDictionaries, errorMessage, 1000)) {
-		currentDictionaries.Clear();
-		visibleDictionaryIndexes.Clear();
-		currentMode = ResultMode::None;
-		ClearResultsList();
-		UpdateResultsCaption(0);
-		ClearMetadata();
-
-		GS::Array<GS::UniString> errorLines;
-		GS::UniString message = "API error";
-		if (!errorMessage.IsEmpty()) {
-			message.Append(": ");
-			message.Append(errorMessage);
-		}
-		errorLines.Push(message);
-		SetMetadataLines(errorLines);
-
-		isLoadingDictionaries = false;
+void BSDDPalette::CheckLoadedDictionaries()
+{
+	if (!IsVisible() || !dictionaryFuture.valid() ||
+		dictionaryFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
 		return;
 	}
 
-	currentDictionaries = loadedDictionaries;
-	currentMode = ResultMode::Dictionaries;
-	PopulateListFromDictionaries();
+	DictionaryReply reply = dictionaryFuture.get();
+	if (!reply.success) {
+		statusText.SetText("Could not load dictionaries. Use Dictionaries to retry.");
+		SetMetadataLines({ reply.errorMessage });
+		UpdateSearchControls();
+		return;
+	}
 
-	isLoadingDictionaries = false;
+	currentDictionaries = std::move(reply.dictionaries);
+	SetView(ResultMode::Dictionaries);
+	ApplyDictionaryFilter();
 }
 
 void BSDDPalette::ClearResultsList()
@@ -181,41 +197,82 @@ void BSDDPalette::ClearMetadataList()
 	metadataList.DeleteItem(DG::ListBox::AllItems);
 }
 
-void BSDDPalette::UpdateResultsCaption(UIndex visibleCount)
+const BSDDService::DictionaryInfo* BSDDPalette::GetSelectedDictionary() const
 {
-	GS::UniString caption = "Results (";
-	caption.Append(GS::ValueToUniString(visibleCount));
-	caption.Append(")");
-	resultsCaption.SetText(caption);
+	if (!selectedDictionaryIndex.has_value()) {
+		return nullptr;
+	}
+	return &currentDictionaries[*selectedDictionaryIndex];
 }
 
-void BSDDPalette::PopulateListFromSearchResults()
+void BSDDPalette::UpdateSearchControls()
 {
-	ClearResultsList();
-
-	for (UIndex i = 0; i < currentSearchResults.GetSize(); ++i) {
-		resultsList.AppendItem();
-		resultsList.SetTabItemText(DG::ListBox::BottomItem, 1, currentSearchResults[i].label);
+	const auto* dictionary = GetSelectedDictionary();
+	GS::UniString context = "Select a dictionary";
+	if (dictionary != nullptr) {
+		context = "Dictionary: " + dictionary->displayName;
 	}
+	dictionaryContext.SetText(context);
 
-	UpdateResultsCaption(currentSearchResults.GetSize());
+	searchButton.SetStatus(!dictionaryFuture.valid());
+	dictionariesButton.SetStatus(!dictionaryFuture.valid() &&
+		(currentMode != ResultMode::Dictionaries || currentDictionaries.IsEmpty()));
+	moreButton.SetStatus(CanLoadMore());
 
-	if (!currentSearchResults.IsEmpty()) {
-		resultsList.SelectItem(1);
-		UpdateDetailsFromSelection();
+	if (currentMode == ResultMode::Classes) {
+		GS::UniString caption = "Classes (" + GS::ValueToUniString(currentSearchResults.GetSize());
+		if (currentSearchResults.GetSize() != totalClassCount) {
+			caption.Append(" / " + GS::ValueToUniString(totalClassCount));
+		}
+		resultsCaption.SetText(caption + ")");
 	}
 	else {
-		ClearMetadata();
+		resultsCaption.SetText("Dictionaries (" + GS::ValueToUniString(visibleDictionaryIndexes.GetSize()) + ")");
 	}
+}
+
+bool BSDDPalette::CanLoadMore() const
+{
+	if (currentMode != ResultMode::Classes || isSearching || nextClassOffset >= totalClassCount) {
+		return false;
+	}
+
+	GS::UniString query = searchEdit.GetText();
+	query.Trim();
+	return query == activeSearchText;
+}
+
+void BSDDPalette::SetView(ResultMode mode)
+{
+	currentMode = mode;
+	const bool showClasses = mode == ResultMode::Classes;
+	metadataList.SetVisibility(!showClasses);
+	classDetails.SetVisibility(showClasses);
+	metadataCaption.SetText(showClasses ? "Class metadata" : "Dictionary metadata");
+}
+
+void BSDDPalette::BrowseDictionaries()
+{
+	InvalidateSearch();
+	currentSearchResults.Clear();
+	displayedClassUris.Clear();
+	if (currentDictionaries.IsEmpty()) {
+		EnsureDictionariesLoaded();
+		return;
+	}
+
+	SetView(ResultMode::Dictionaries);
+	ApplyDictionaryFilter();
 }
 
 void BSDDPalette::ApplyDictionaryFilter()
 {
+	const auto previousDictionary = selectedDictionaryIndex;
 	ClearResultsList();
 	visibleDictionaryIndexes.Clear();
 
 	const GS::UniString filterText = ToLowerCopy(dictionaryFilterEdit.GetText());
-
+	short previousRow = 0;
 	for (UIndex i = 0; i < currentDictionaries.GetSize(); ++i) {
 		GS::UniString candidate = currentDictionaries[i].displayName;
 		candidate.Append(" ");
@@ -226,23 +283,22 @@ void BSDDPalette::ApplyDictionaryFilter()
 			visibleDictionaryIndexes.Push(i);
 			resultsList.AppendItem();
 			resultsList.SetTabItemText(DG::ListBox::BottomItem, 1, currentDictionaries[i].displayName);
+			if (previousDictionary == i) {
+				previousRow = resultsList.GetItemCount();
+			}
 		}
 	}
 
-	UpdateResultsCaption(visibleDictionaryIndexes.GetSize());
-
-	if (!visibleDictionaryIndexes.IsEmpty()) {
-		resultsList.SelectItem(1);
-		UpdateDetailsFromSelection();
+	if (visibleDictionaryIndexes.IsEmpty()) {
+		selectedDictionaryIndex.reset();
+		statusText.SetText("No dictionaries match the filter.");
 	}
 	else {
-		ClearMetadata();
+		resultsList.SelectItem(previousRow > 0 ? previousRow : 1);
+		statusText.SetText("");
 	}
-}
-
-void BSDDPalette::PopulateListFromDictionaries()
-{
-	ApplyDictionaryFilter();
+	UpdateDetailsFromSelection();
+	UpdateSearchControls();
 }
 
 void BSDDPalette::SetMetadataLines(const GS::Array<GS::UniString>& lines)
@@ -258,15 +314,31 @@ void BSDDPalette::SetMetadataLines(const GS::Array<GS::UniString>& lines)
 void BSDDPalette::ShowSearchResultMetadata(const BSDDService::SearchResult& item)
 {
 	GS::Array<GS::UniString> lines;
-	AppendMetadataLine(lines, "Label", item.label);
-	AppendMetadataLine(lines, "Code / URI", item.codeOrUri);
-	AppendMetadataLine(lines, "Dictionary", item.dictionary);
+	AppendMetadataLine(lines, "Name", item.name);
+	AppendMetadataLine(lines, "Code", item.code);
+	AppendMetadataLine(lines, "ReferenceCode", item.referenceCode);
+	AppendMetadataLine(lines, "URI", item.uri);
+	AppendMetadataLine(lines, "ClassType", item.classType);
 
-	if (lines.IsEmpty()) {
-		lines.Push("No item selected.");
+	const auto* dictionary = GetSelectedDictionary();
+	GS::UniString dictionaryName = item.dictionaryName;
+	if (dictionaryName.IsEmpty() && dictionary != nullptr) {
+		dictionaryName = dictionary->name;
+	}
+	AppendMetadataLine(lines, "DictionaryName", dictionaryName);
+	AppendMetadataLine(lines, "DictionaryURI", item.dictionaryUri);
+	for (const auto& field : item.additionalMetadata) {
+		AppendMetadataLine(lines, field.name, field.value);
 	}
 
-	SetMetadataLines(lines);
+	GS::UniString text;
+	for (const auto& line : lines) {
+		if (!text.IsEmpty()) {
+			text.Append("\r\n");
+		}
+		text.Append(line);
+	}
+	classDetails.SetText(text);
 }
 
 void BSDDPalette::ShowDictionaryMetadata(const BSDDService::DictionaryInfo& item)
@@ -299,90 +371,153 @@ void BSDDPalette::ShowDictionaryMetadata(const BSDDService::DictionaryInfo& item
 
 void BSDDPalette::ClearMetadata()
 {
-	GS::Array<GS::UniString> lines;
-	lines.Push("No item selected.");
-	SetMetadataLines(lines);
+	if (currentMode == ResultMode::Classes) {
+		classDetails.SetText("");
+	}
+	else {
+		SetMetadataLines({ "No item selected." });
+	}
 }
 
 void BSDDPalette::UpdateDetailsFromSelection()
 {
-	short selectedItem = resultsList.GetSelectedItem();
-	if (selectedItem <= 0) {
-		ClearMetadata();
+	const short selectedRow = resultsList.GetSelectedItem();
+	if (selectedRow > 0) {
+		const UIndex row = static_cast<UIndex>(selectedRow - 1);
+		if (currentMode == ResultMode::Classes && row < currentSearchResults.GetSize()) {
+			ShowSearchResultMetadata(currentSearchResults[row]);
+			return;
+		}
+		if (currentMode == ResultMode::Dictionaries && row < visibleDictionaryIndexes.GetSize()) {
+			selectedDictionaryIndex = visibleDictionaryIndexes[row];
+			ShowDictionaryMetadata(*GetSelectedDictionary());
+			UpdateSearchControls();
+			return;
+		}
+	}
+
+	if (currentMode == ResultMode::Dictionaries) {
+		selectedDictionaryIndex.reset();
+		UpdateSearchControls();
+	}
+	ClearMetadata();
+}
+
+void BSDDPalette::RunSearch()
+{
+	const auto* dictionary = GetSelectedDictionary();
+	if (dictionary == nullptr || dictionary->uri.IsEmpty()) {
+		statusText.SetText("Select a dictionary with a URI.");
 		return;
 	}
 
-	const UIndex selectedIndex = static_cast<UIndex> (selectedItem - 1);
+	GS::UniString query = searchEdit.GetText();
+	query.Trim();
+	if (query.IsEmpty()) {
+		statusText.SetText("Enter a search term.");
+		return;
+	}
 
-	switch (currentMode) {
-	case ResultMode::MockSearch:
-		if (selectedIndex < currentSearchResults.GetSize()) {
-			ShowSearchResultMetadata(currentSearchResults[selectedIndex]);
-		}
-		else {
-			ClearMetadata();
-		}
-		break;
+	activeSearchText = std::move(query);
+	totalClassCount = 0;
+	nextClassOffset = 0;
+	currentSearchResults.Clear();
+	displayedClassUris.Clear();
+	SetView(ResultMode::Classes);
+	ClearResultsList();
+	ClearMetadata();
+	QueueSearch(0);
+}
 
-	case ResultMode::Dictionaries:
-		if (selectedIndex < visibleDictionaryIndexes.GetSize()) {
-			const UIndex dictionaryIndex = visibleDictionaryIndexes[selectedIndex];
-			if (dictionaryIndex < currentDictionaries.GetSize()) {
-				ShowDictionaryMetadata(currentDictionaries[dictionaryIndex]);
+void BSDDPalette::QueueSearch(UInt32 offset)
+{
+	const auto* dictionary = GetSelectedDictionary();
+	if (dictionary == nullptr) {
+		return;
+	}
+
+	pendingSearch = SearchRequest { dictionary->uri, activeSearchText, offset, ++searchGeneration };
+	isSearching = true;
+	statusText.SetText(offset == 0 ? "Searching..." : "Loading more classes...");
+	UpdateSearchControls();
+	LaunchPendingSearch();
+}
+
+void BSDDPalette::LaunchPendingSearch()
+{
+	if (!pendingSearch.has_value() || searchFuture.valid()) {
+		return;
+	}
+
+	SearchRequest request = std::move(*pendingSearch);
+	pendingSearch.reset();
+	try {
+		searchFuture = std::async(std::launch::async, [request = std::move(request)] {
+			SearchReply reply;
+			reply.generation = request.generation;
+			try {
+				reply.success = BSDDService::TrySearchInDictionary(request.dictionaryUri, request.query,
+					request.offset, reply.page, reply.errorMessage);
 			}
-			else {
-				ClearMetadata();
+			catch (...) {
+				reply.errorMessage = "Search could not be completed.";
 			}
-		}
-		else {
-			ClearMetadata();
-		}
-		break;
-
-	case ResultMode::None:
-	default:
-		ClearMetadata();
-		break;
+			return reply;
+		});
+	}
+	catch (...) {
+		isSearching = false;
+		statusText.SetText("Could not start the search. Try again.");
+		UpdateSearchControls();
 	}
 }
 
-void BSDDPalette::RunMockSearch()
+void BSDDPalette::ApplySearchReply(SearchReply&& reply)
 {
-	visibleDictionaryIndexes.Clear();
-	lastDictionaryFilterText = "";
-
-	currentSearchResults = BSDDService::GetMockSearchResults(searchEdit.GetText());
-	currentMode = ResultMode::MockSearch;
-
-	if (currentSearchResults.IsEmpty()) {
-		ClearResultsList();
-		UpdateResultsCaption(0);
-		ClearMetadata();
+	isSearching = false;
+	if (!reply.success) {
+		statusText.SetText(reply.errorMessage);
+		UpdateSearchControls();
 		return;
 	}
 
-	PopulateListFromSearchResults();
+	totalClassCount = reply.page.totalCount;
+	nextClassOffset = reply.page.offset + reply.page.count;
+	statusText.SetText(totalClassCount == 0 ? "No matching classes." : "");
+
+	for (auto& item : reply.page.classes) {
+		if (displayedClassUris.Contains(item.uri)) {
+			continue;
+		}
+		if (!resultsList.AppendItem()) {
+			statusText.SetText("The palette cannot display more rows.");
+			nextClassOffset = totalClassCount;
+			break;
+		}
+		displayedClassUris.Add(item.uri);
+		resultsList.SetTabItemText(DG::ListBox::BottomItem, 1, item.name.IsEmpty() ? item.uri : item.name);
+		currentSearchResults.Push(std::move(item));
+	}
+
+	if (!currentSearchResults.IsEmpty() && resultsList.GetSelectedItem() <= 0) {
+		resultsList.SelectItem(1);
+	}
+	UpdateDetailsFromSelection();
+	UpdateSearchControls();
+}
+
+void BSDDPalette::InvalidateSearch()
+{
+	++searchGeneration;
+	pendingSearch.reset();
+	isSearching = false;
 }
 
 void BSDDPalette::ClearResults()
 {
 	searchEdit.SetText("");
 	dictionaryFilterEdit.SetText("");
-
-	currentSearchResults.Clear();
-	visibleDictionaryIndexes.Clear();
-	lastDictionaryFilterText = "";
-
-	if (!currentDictionaries.IsEmpty()) {
-		currentMode = ResultMode::Dictionaries;
-		PopulateListFromDictionaries();
-	}
-	else {
-		currentMode = ResultMode::None;
-		ClearResultsList();
-		UpdateResultsCaption(0);
-		ClearMetadata();
-	}
+	BrowseDictionaries();
 }
 
 void BSDDPalette::Show()
@@ -392,10 +527,16 @@ void BSDDPalette::Show()
 	SetMenuItemCheckedState(true);
 
 	EnsureDictionariesLoaded();
+	UpdateSearchControls();
 }
 
 void BSDDPalette::Hide()
 {
+	if (isSearching) {
+		InvalidateSearch();
+		statusText.SetText("Search interrupted. Try again.");
+		UpdateSearchControls();
+	}
 	DG::Palette::Hide();
 	SetMenuItemCheckedState(false);
 }
@@ -403,7 +544,19 @@ void BSDDPalette::Hide()
 void BSDDPalette::ButtonClicked(const DG::ButtonClickEvent& ev)
 {
 	if (ev.GetSource() == &searchButton) {
-		RunMockSearch();
+		RunSearch();
+		return;
+	}
+
+	if (ev.GetSource() == &dictionariesButton) {
+		BrowseDictionaries();
+		return;
+	}
+
+	if (ev.GetSource() == &moreButton) {
+		if (CanLoadMore()) {
+			QueueSearch(nextClassOffset);
+		}
 		return;
 	}
 
@@ -427,12 +580,24 @@ void BSDDPalette::ListBoxSelectionChanged(const DG::ListBoxSelectionEvent& ev)
 
 void BSDDPalette::TextEditChanged(const DG::TextEditChangeEvent& ev)
 {
-	if (ev.GetSource() == &dictionaryFilterEdit) {
-		if (currentMode == ResultMode::Dictionaries && !isLoadingDictionaries) {
-			lastDictionaryFilterText = ToLowerCopy(dictionaryFilterEdit.GetText());
-			ApplyDictionaryFilter();
+	if (ev.GetSource() == &dictionaryFilterEdit && currentMode != ResultMode::None) {
+		BrowseDictionaries();
+	}
+	else if (ev.GetSource() == &searchEdit) {
+		UpdateSearchControls();
+	}
+}
+
+void BSDDPalette::PanelIdle(const DG::PanelIdleEvent&)
+{
+	CheckLoadedDictionaries();
+	if (searchFuture.valid() && searchFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+		SearchReply reply = searchFuture.get();
+		if (reply.generation == searchGeneration && currentMode == ResultMode::Classes) {
+			ApplySearchReply(std::move(reply));
 		}
 	}
+	LaunchPendingSearch();
 }
 
 void BSDDPalette::PanelResized(const DG::PanelResizeEvent& ev)
@@ -450,6 +615,7 @@ void BSDDPalette::PanelResized(const DG::PanelResizeEvent& ev)
 
 	searchEdit.Resize(dh, 0);
 	dictionaryFilterEdit.Resize(dh, 0);
+	dictionaryContext.Resize(dh, 0);
 
 	resultsCaption.Resize(dh, 0);
 	resultsList.Resize(dh, dv);
@@ -462,11 +628,17 @@ void BSDDPalette::PanelResized(const DG::PanelResizeEvent& ev)
 
 	metadataList.Move(0, dv);
 	metadataList.Resize(dh, 0);
+	classDetails.Move(0, dv);
+	classDetails.Resize(dh, 0);
+	statusText.Move(0, dv);
+	statusText.Resize(dh, 0);
 
 	// PRZYCISKI: tylko pionowo, bez przesuwania w poziomie
 	searchButton.Move(0, dv);
 	clearButton.Move(0, dv);
 	hideButton.Move(0, dv);
+	dictionariesButton.Move(0, dv);
+	moreButton.Move(0, dv);
 
 	EndMoveResizeItems();
 }
@@ -514,6 +686,7 @@ GSErrCode BSDDPalette::PaletteControlCallBack(Int32, API_PaletteMessageID messag
 	case APIPalMsg_DisableItems_End:
 		if (HasInstance() && GetInstance().IsVisible()) {
 			GetInstance().EnableItems();
+			GetInstance().UpdateSearchControls();
 		}
 		break;
 

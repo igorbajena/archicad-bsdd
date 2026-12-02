@@ -5,10 +5,27 @@
 
 namespace BSDDService {
 
+	struct SearchMetadata {
+		GS::UniString name;
+		GS::UniString value;
+	};
+
 	struct SearchResult {
-		GS::UniString label;
-		GS::UniString codeOrUri;
-		GS::UniString dictionary;
+		GS::UniString name;
+		GS::UniString code;
+		GS::UniString referenceCode;
+		GS::UniString uri;
+		GS::UniString classType;
+		GS::UniString dictionaryName;
+		GS::UniString dictionaryUri;
+		GS::Array<SearchMetadata> additionalMetadata;
+	};
+
+	struct SearchPage {
+		GS::Array<SearchResult> classes;
+		UInt32 totalCount = 0;
+		UInt32 offset = 0;
+		UInt32 count = 0;
 	};
 
 	struct DictionaryInfo {
@@ -37,7 +54,8 @@ namespace BSDDService {
 		bool isPrivate = false;
 	};
 
-	GS::Array<SearchResult> GetMockSearchResults(const GS::UniString& query);
+	bool TrySearchInDictionary(const GS::UniString& dictionaryUri, const GS::UniString& query,
+		UInt32 offset, SearchPage& page, GS::UniString& errorMessage);
 	bool TryLoadDictionaries(GS::Array<DictionaryInfo>& dictionaries, GS::UniString& errorMessage, UInt32 limit = 20);
 
 }

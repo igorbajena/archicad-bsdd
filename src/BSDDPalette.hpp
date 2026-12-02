@@ -6,6 +6,10 @@
 #include "DGModule.hpp"
 
 #include "BSDDService.hpp"
+#include "HashSet.hpp"
+
+#include <future>
+#include <optional>
 
 #define BSDDPaletteResId 32520
 #define BSDDPaletteMenuResId 32500
@@ -19,6 +23,7 @@ class BSDDPalette final : public DG::Palette,
 {
 private:
 	enum {
+		DictionaryContextId = 2,
 		TopSeparatorId = 3,
 		SearchEditId = 5,
 		DictionaryFilterEditId = 7,
@@ -27,16 +32,39 @@ private:
 		BottomSeparatorId = 10,
 		MetadataCaptionId = 11,
 		MetadataListId = 12,
+		StatusTextId = 13,
 
-		SearchButtonId = 18,
-		ClearButtonId = 20,
-		HideButtonId = 21
+		SearchButtonId = 14,
+		ClearButtonId = 15,
+		HideButtonId = 16,
+		DictionariesButtonId = 18,
+		MoreButtonId = 19
 	};
 
 	enum class ResultMode {
 		None,
-		MockSearch,
+		Classes,
 		Dictionaries
+	};
+
+	struct SearchRequest {
+		GS::UniString dictionaryUri;
+		GS::UniString query;
+		UInt32 offset;
+		UInt64 generation;
+	};
+
+	struct DictionaryReply {
+		GS::Array<BSDDService::DictionaryInfo> dictionaries;
+		GS::UniString errorMessage;
+		bool success = false;
+	};
+
+	struct SearchReply {
+		BSDDService::SearchPage page;
+		GS::UniString errorMessage;
+		UInt64 generation = 0;
+		bool success = false;
 	};
 
 	static GS::Ref<BSDDPalette> instance;
@@ -46,36 +74,56 @@ private:
 
 	DG::TextEdit searchEdit;
 	DG::TextEdit dictionaryFilterEdit;
+	DG::LeftText dictionaryContext;
 	DG::LeftText resultsCaption;
 	DG::SingleSelListBox resultsList;
 
 	DG::LeftText metadataCaption;
 	DG::SingleSelListBox metadataList;
+	DG::MultiLineEdit classDetails;
+	DG::LeftText statusText;
 
 	DG::Button searchButton;
 	DG::Button clearButton;
 	DG::Button hideButton;
+	DG::Button dictionariesButton;
+	DG::Button moreButton;
 
 	GS::Array<BSDDService::SearchResult> currentSearchResults;
 	GS::Array<BSDDService::DictionaryInfo> currentDictionaries;
 	GS::Array<UIndex> visibleDictionaryIndexes;
+	GS::HashSet<GS::UniString> displayedClassUris;
+	std::optional<UIndex> selectedDictionaryIndex;
 
 	ResultMode currentMode = ResultMode::None;
-	GS::UniString lastDictionaryFilterText;
-	bool isLoadingDictionaries = false;
+	GS::UniString activeSearchText;
+	UInt32 totalClassCount = 0;
+	UInt32 nextClassOffset = 0;
+	UInt64 searchGeneration = 0;
+	bool isSearching = false;
+	std::optional<SearchRequest> pendingSearch;
+	std::future<SearchReply> searchFuture;
+	std::future<DictionaryReply> dictionaryFuture;
 
 	void SetMenuItemCheckedState(bool isChecked);
 
 	void EnsureDictionariesLoaded();
+	void CheckLoadedDictionaries();
 	void ClearResultsList();
 	void ClearMetadataList();
-	void UpdateResultsCaption(UIndex visibleCount);
-	void PopulateListFromSearchResults();
-	void PopulateListFromDictionaries();
+	void UpdateSearchControls();
+	bool CanLoadMore() const;
+	void SetView(ResultMode mode);
+	void BrowseDictionaries();
 	void ApplyDictionaryFilter();
 	void UpdateDetailsFromSelection();
+	const BSDDService::DictionaryInfo* GetSelectedDictionary() const;
 
-	void RunMockSearch();
+	void RunSearch();
+	void QueueSearch(UInt32 offset);
+	void LaunchPendingSearch();
+	void ApplySearchReply(SearchReply&& reply);
+	void InvalidateSearch();
 	void ClearResults();
 
 	void ShowSearchResultMetadata(const BSDDService::SearchResult& item);
@@ -101,6 +149,7 @@ public:
 	void ButtonClicked(const DG::ButtonClickEvent& ev) override;
 	void ListBoxSelectionChanged(const DG::ListBoxSelectionEvent& ev) override;
 	void TextEditChanged(const DG::TextEditChangeEvent& ev) override;
+	void PanelIdle(const DG::PanelIdleEvent& ev) override;
 	void PanelResized(const DG::PanelResizeEvent& ev) override;
 	void PanelCloseRequested(const DG::PanelCloseRequestEvent& ev, bool* accepted) override;
 

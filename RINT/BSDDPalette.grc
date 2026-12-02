@@ -2,7 +2,7 @@
 
 'GDLG' 32520 Palette | topCaption | close | grow   0   0   530   700  "bSDD Palette" {
 	/* [ 1] */ LeftText       12   12  220   20 LargeBold  vCenter "bSDD Palette"
-	/* [ 2] */ LeftText       12   42  500   24 LargePlain "Palette-based MVP skeleton."
+	/* [ 2] */ LeftText       12   54  506   20 LargePlain vCenter "Select a dictionary"
 	/* [ 3] */ Separator      12   78  506    2
 
 	/* [ 4] */ LeftText       12   92  100   18 LargeBold  vCenter "Search term"
@@ -11,19 +11,22 @@
 	/* [ 6] */ LeftText       12  122  120   18 LargeBold  vCenter "Filter dictionaries"
 	/* [ 7] */ TextEdit      118  119  394   23 LargePlain 256
 
-	/* [ 8] */ LeftText       12  154  140   18 LargeBold  vCenter "Results (0)"
+	/* [ 8] */ LeftText       12  154  506   18 LargeBold  vCenter "Dictionaries (0)"
 	/* [ 9] */ SingleSelList  12  178  506  220 SmallPlain PartialItems 21 HasHeader 21
 
 	/* [10] */ Separator      12  410  506    2
 
 	/* [11] */ LeftText       12  424  180   18 LargeBold  vCenter "Dictionary metadata"
 	/* [12] */ SingleSelList  12  448  506  180 SmallPlain PartialItems 21 HasHeader 21
+	/* [13] */ LeftText       12  635  506   20 SmallPlain vCenter ""
 
-	/* [18] */ Button        127  662   84   23 LargePlain "Search"
-	/* [20] */ Button        223  662   84   23 LargePlain "Clear"
-	/* [21] */ Button        319  662   84   23 LargePlain "Hide"
+	/* [14] */ Button         12  662   84   23 LargePlain "Search"
+	/* [15] */ Button        312  662   84   23 LargePlain "Clear"
+	/* [16] */ Button        408  662   84   23 LargePlain "Hide"
 
-	/* [22] */ Icon          360   10  118   42    32530
+	/* [17] */ Icon          360   10  118   42    32530
+	/* [18] */ Button        108  662  100   23 LargePlain "Dictionaries"
+	/* [19] */ Button        216  662   84   23 LargePlain "More"
 }
 
 'DLGH' 32520 DLG_32520_BSDD_Palette {
@@ -39,8 +42,11 @@
 	10	""	Separator_1
 	11	""	LeftText_5
 	12	""	SingleSelListBox_1
-	18	""	Button_0
-	20	""	Button_1
-	21	""	Button_2
-	22	""	Icon_0
+	13	""	LeftText_6
+	14	""	Button_0
+	15	""	Button_1
+	16	""	Button_2
+	17	""	Icon_0
+	18	""	Button_3
+	19	""	Button_4
 }
