@@ -1,6 +1,6 @@
 #include "DGDefs.h"
 
-'GDLG' 32520 Palette | topCaption | close | grow   0   0   530   700  "bSDD Palette" {
+'GDLG' 32520 Palette | topCaption | close | grow   0   0   530   729  "bSDD Palette" {
 	/* [ 1] */ LeftText       12   12  220   20 LargeBold  vCenter "bSDD Palette"
 	/* [ 2] */ LeftText       12   54  506   20 LargePlain vCenter "Select a dictionary"
 	/* [ 3] */ Separator      12   78  506    2
@@ -27,6 +27,9 @@
 	/* [17] */ Icon          360   10  118   42    32530
 	/* [18] */ Button        108  662  100   23 LargePlain "Dictionaries"
 	/* [19] */ Button        216  662   84   23 LargePlain "More"
+	/* [20] */ Button         12  691  191   23 LargePlain "Apply to selected elements"
+	/* [21] */ Button        211  691  195   23 LargePlain "Show assigned classifications"
+	/* [22] */ LeftText      414  691  104   23 SmallPlain vCenter "Selected: 0"
 }
 
 'DLGH' 32520 DLG_32520_BSDD_Palette {
@@ -49,4 +52,7 @@
 	17	""	Icon_0
 	18	""	Button_3
 	19	""	Button_4
+	20	""	Button_5
+	21	""	Button_6
+	22	""	LeftText_7
 }

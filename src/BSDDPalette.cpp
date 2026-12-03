@@ -1,4 +1,5 @@
 #include "BSDDPalette.hpp"
+#include "ArchicadModelService.hpp"
 
 #include <chrono>
 #include <utility>
@@ -40,6 +41,12 @@ static void AppendMetadataLine(GS::Array<GS::UniString>& lines, const GS::UniStr
 	lines.Push(line);
 }
 
+static std::string ToUtf8(const GS::UniString& value)
+{
+	const auto text = value.ToCStr(CC_UTF8);
+	return std::string(text.ToStringView());
+}
+
 BSDDPalette::BSDDPalette() :
 	DG::Palette(ACAPI_GetOwnResModule(), BSDDPaletteResId, ACAPI_GetOwnResModule(), paletteGuid),
 	topSeparator(GetReference(), TopSeparatorId),
@@ -58,7 +65,10 @@ BSDDPalette::BSDDPalette() :
 	clearButton(GetReference(), ClearButtonId),
 	hideButton(GetReference(), HideButtonId),
 	dictionariesButton(GetReference(), DictionariesButtonId),
-	moreButton(GetReference(), MoreButtonId)
+	moreButton(GetReference(), MoreButtonId),
+	applyClassificationButton(GetReference(), ApplyClassificationButtonId),
+	showAssignmentsButton(GetReference(), ShowAssignmentsButtonId),
+	modelSelectionCaption(GetReference(), ModelSelectionCaptionId)
 {
 	ACAPI_ProjectOperation_CatchProjectEvent(APINotify_Quit, NotificationHandler);
 
@@ -72,6 +82,9 @@ BSDDPalette::BSDDPalette() :
 
 	dictionariesButton.Attach(*this);
 	moreButton.Attach(*this);
+	applyClassificationButton.Attach(*this);
+	showAssignmentsButton.Attach(*this);
+	selectionObserverInstalled = ACAPI_Notification_CatchSelectionChange(OnModelSelectionChanged) == NoError;
 
 	SetView(ResultMode::None);
 	UpdateSearchControls();
@@ -81,6 +94,11 @@ BSDDPalette::BSDDPalette() :
 
 BSDDPalette::~BSDDPalette()
 {
+	if (selectionObserverInstalled) {
+		ACAPI_Notification_CatchSelectionChange(nullptr);
+	}
+	showAssignmentsButton.Detach(*this);
+	applyClassificationButton.Detach(*this);
 	moreButton.Detach(*this);
 	dictionariesButton.Detach(*this);
 	hideButton.Detach(*this);
@@ -245,7 +263,13 @@ bool BSDDPalette::CanLoadMore() const
 void BSDDPalette::SetView(ResultMode mode)
 {
 	currentMode = mode;
-	const bool showClasses = mode == ResultMode::Classes;
+	ShowNormalMetadata();
+}
+
+void BSDDPalette::ShowNormalMetadata()
+{
+	showingModelDetails = false;
+	const bool showClasses = currentMode == ResultMode::Classes;
 	metadataList.SetVisibility(!showClasses);
 	classDetails.SetVisibility(showClasses);
 	metadataCaption.SetText(showClasses ? "Class metadata" : "Dictionary metadata");
@@ -330,7 +354,11 @@ void BSDDPalette::ShowSearchResultMetadata(const BSDDService::SearchResult& item
 	for (const auto& field : item.additionalMetadata) {
 		AppendMetadataLine(lines, field.name, field.value);
 	}
+	SetDetailsText(lines);
+}
 
+void BSDDPalette::SetDetailsText(const GS::Array<GS::UniString>& lines)
+{
 	GS::UniString text;
 	for (const auto& line : lines) {
 		if (!text.IsEmpty()) {
@@ -381,6 +409,9 @@ void BSDDPalette::ClearMetadata()
 
 void BSDDPalette::UpdateDetailsFromSelection()
 {
+	if (showingModelDetails) {
+		ShowNormalMetadata();
+	}
 	const short selectedRow = resultsList.GetSelectedItem();
 	if (selectedRow > 0) {
 		const UIndex row = static_cast<UIndex>(selectedRow - 1);
@@ -520,6 +551,155 @@ void BSDDPalette::ClearResults()
 	BrowseDictionaries();
 }
 
+GSErrCode BSDDPalette::OnModelSelectionChanged(const API_Neig*)
+{
+	if (HasInstance()) {
+		GetInstance().modelSelectionDirty = true;
+	}
+	return NoError;
+}
+
+void BSDDPalette::UpdateModelSelection()
+{
+	modelSelectionDirty = false;
+	USize count = 0;
+	if (ArchicadModelService::GetSelectionCount(count) == NoError) {
+		modelSelectionCaption.SetText("Selected: " + GS::ValueToUniString(count));
+	}
+	else {
+		modelSelectionCaption.SetText("Selected: unknown");
+	}
+}
+
+void BSDDPalette::ShowModelDetails(const GS::UniString& caption, const GS::Array<GS::UniString>& lines)
+{
+	showingModelDetails = true;
+	metadataList.Hide();
+	classDetails.Show();
+	metadataCaption.SetText(caption);
+	SetDetailsText(lines);
+}
+
+void BSDDPalette::ApplySelectedClassification()
+{
+	UpdateModelSelection();
+	const short selectedRow = resultsList.GetSelectedItem();
+	const auto* dictionary = GetSelectedDictionary();
+	if (currentMode != ResultMode::Classes || selectedRow <= 0 ||
+		static_cast<UIndex>(selectedRow - 1) >= currentSearchResults.GetSize() || dictionary == nullptr) {
+		statusText.SetText("Select a class from the bSDD search results.");
+		return;
+	}
+
+	const auto& selectedClass = currentSearchResults[static_cast<UIndex>(selectedRow - 1)];
+	if (selectedClass.dictionaryUri != dictionary->uri) {
+		statusText.SetText("The selected class and dictionary URI do not match.");
+		return;
+	}
+	for (const auto& entry : currentDictionaries) {
+		if (entry.uri == dictionary->uri && entry.version != dictionary->version) {
+			statusText.SetText("The API cannot distinguish editions for this dictionary URI.");
+			return;
+		}
+	}
+
+	const BSDDModel::ClassificationConcept classification {
+		.dictionaryName = ToUtf8(selectedClass.dictionaryName.IsEmpty() ? dictionary->name : selectedClass.dictionaryName),
+		.dictionaryUri = ToUtf8(selectedClass.dictionaryUri),
+		.dictionaryCode = ToUtf8(dictionary->code),
+		.dictionaryVersion = ToUtf8(dictionary->version),
+		.organizationName = ToUtf8(dictionary->organizationNameOwner),
+		.organizationCode = ToUtf8(dictionary->organizationCodeOwner),
+		.className = ToUtf8(selectedClass.name),
+		.classCode = ToUtf8(selectedClass.code),
+		.referenceCode = ToUtf8(selectedClass.referenceCode),
+		.classUri = ToUtf8(selectedClass.uri),
+		.classType = ToUtf8(selectedClass.classType)
+	};
+
+	const auto report = ArchicadModelService::AssignToSelection(classification);
+	if (!report.error.IsEmpty()) {
+		statusText.SetText(report.error);
+		GS::Array<GS::UniString> lines { report.error };
+		for (const auto& outcome : report.outcomes) {
+			using ArchicadModelService::AssignmentState;
+			GS::UniString message;
+			switch (outcome.state) {
+			case AssignmentState::AlreadyAssigned: message = "Already assigned"; break;
+			case AssignmentState::Written: message = "New assignment found after the error"; break;
+			case AssignmentState::Unverified: message = "Result could not be verified"; break;
+			case AssignmentState::NotWritten: message = "No new assignment"; break;
+			}
+			AppendMetadataLine(lines, APIGuidToString(outcome.guid), message);
+			AppendMetadataLine(lines, "Details", outcome.detail);
+		}
+		ShowModelDetails("Assignment report", lines);
+		return;
+	}
+
+	USize written = 0;
+	USize alreadyAssigned = 0;
+	for (const auto& outcome : report.outcomes) {
+		written += outcome.state == ArchicadModelService::AssignmentState::Written;
+		alreadyAssigned += outcome.state == ArchicadModelService::AssignmentState::AlreadyAssigned;
+	}
+	ShowAssignedClassifications();
+	statusText.SetText("Assigned to " + GS::ValueToUniString(written) + " element(s). Already assigned: " +
+		GS::ValueToUniString(alreadyAssigned) + ".");
+}
+
+void BSDDPalette::ShowAssignedClassifications()
+{
+	UpdateModelSelection();
+	statusText.SetText("");
+	std::vector<ArchicadModelService::SelectedElement> elements;
+	GS::UniString error;
+	if (!ArchicadModelService::ReadSelectedElements(elements, error)) {
+		ShowModelDetails("Assigned classifications", { error });
+		return;
+	}
+	if (elements.empty()) {
+		ShowModelDetails("Assigned classifications", { "Select at least one model element." });
+		return;
+	}
+
+	GS::Array<GS::UniString> lines;
+	for (const auto& element : elements) {
+		if (!lines.IsEmpty()) {
+			lines.Push("");
+		}
+		AppendMetadataLine(lines, "Element GUID", APIGuidToString(element.guid));
+		AppendMetadataLine(lines, "Element type", element.typeName);
+		AppendMetadataLine(lines, "Element ID", element.elementId);
+		if (element.bsddAssignmentsRead && element.bsddAssignments.empty()) {
+			lines.Push("No bSDD assignments.");
+		}
+		for (const auto& entry : element.bsddAssignments) {
+			const auto& item = entry.classification;
+			lines.Push("");
+			AppendMetadataLine(lines, "Class name", GS::UniString(item.className, CC_UTF8));
+			AppendMetadataLine(lines, "Class URI", GS::UniString(item.classUri, CC_UTF8));
+			AppendMetadataLine(lines, "Code", GS::UniString(item.classCode, CC_UTF8));
+			AppendMetadataLine(lines, "ReferenceCode", GS::UniString(item.referenceCode, CC_UTF8));
+			AppendMetadataLine(lines, "Class type", GS::UniString(item.classType, CC_UTF8));
+			AppendMetadataLine(lines, "Dictionary", GS::UniString(item.dictionaryName, CC_UTF8));
+			AppendMetadataLine(lines, "Dictionary version", GS::UniString(item.dictionaryVersion, CC_UTF8));
+			AppendMetadataLine(lines, "Dictionary URI", GS::UniString(item.dictionaryUri, CC_UTF8));
+			AppendMetadataLine(lines, "Dictionary code", GS::UniString(item.dictionaryCode, CC_UTF8));
+			AppendMetadataLine(lines, "Organization", GS::UniString(item.organizationName, CC_UTF8));
+			AppendMetadataLine(lines, "Organization code", GS::UniString(item.organizationCode, CC_UTF8));
+		}
+		for (const auto& native : element.nativeClassifications) {
+			AppendMetadataLine(lines, "Native classification", native.systemName + " " + native.systemVersion +
+				" / " + native.itemId + " " + native.itemName);
+		}
+		for (const auto& readError : element.readErrors) {
+			AppendMetadataLine(lines, "Read error", readError);
+		}
+	}
+	ShowModelDetails("Assigned classifications", lines);
+}
+
 void BSDDPalette::Show()
 {
 	DG::Palette::Show();
@@ -528,6 +708,7 @@ void BSDDPalette::Show()
 
 	EnsureDictionariesLoaded();
 	UpdateSearchControls();
+	UpdateModelSelection();
 }
 
 void BSDDPalette::Hide()
@@ -543,6 +724,14 @@ void BSDDPalette::Hide()
 
 void BSDDPalette::ButtonClicked(const DG::ButtonClickEvent& ev)
 {
+	if (ev.GetSource() == &applyClassificationButton) {
+		ApplySelectedClassification();
+		return;
+	}
+	if (ev.GetSource() == &showAssignmentsButton) {
+		ShowAssignedClassifications();
+		return;
+	}
 	if (ev.GetSource() == &searchButton) {
 		RunSearch();
 		return;
@@ -590,6 +779,9 @@ void BSDDPalette::TextEditChanged(const DG::TextEditChangeEvent& ev)
 
 void BSDDPalette::PanelIdle(const DG::PanelIdleEvent&)
 {
+	if (modelSelectionDirty && IsVisible()) {
+		UpdateModelSelection();
+	}
 	CheckLoadedDictionaries();
 	if (searchFuture.valid() && searchFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
 		SearchReply reply = searchFuture.get();
@@ -639,6 +831,9 @@ void BSDDPalette::PanelResized(const DG::PanelResizeEvent& ev)
 	hideButton.Move(0, dv);
 	dictionariesButton.Move(0, dv);
 	moreButton.Move(0, dv);
+	applyClassificationButton.Move(0, dv);
+	showAssignmentsButton.Move(0, dv);
+	modelSelectionCaption.Move(0, dv);
 
 	EndMoveResizeItems();
 }

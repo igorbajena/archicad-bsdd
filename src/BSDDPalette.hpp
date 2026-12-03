@@ -38,7 +38,10 @@ private:
 		ClearButtonId = 15,
 		HideButtonId = 16,
 		DictionariesButtonId = 18,
-		MoreButtonId = 19
+		MoreButtonId = 19,
+		ApplyClassificationButtonId = 20,
+		ShowAssignmentsButtonId = 21,
+		ModelSelectionCaptionId = 22
 	};
 
 	enum class ResultMode {
@@ -88,6 +91,9 @@ private:
 	DG::Button hideButton;
 	DG::Button dictionariesButton;
 	DG::Button moreButton;
+	DG::Button applyClassificationButton;
+	DG::Button showAssignmentsButton;
+	DG::LeftText modelSelectionCaption;
 
 	GS::Array<BSDDService::SearchResult> currentSearchResults;
 	GS::Array<BSDDService::DictionaryInfo> currentDictionaries;
@@ -104,6 +110,9 @@ private:
 	std::optional<SearchRequest> pendingSearch;
 	std::future<SearchReply> searchFuture;
 	std::future<DictionaryReply> dictionaryFuture;
+	bool selectionObserverInstalled = false;
+	bool modelSelectionDirty = true;
+	bool showingModelDetails = false;
 
 	void SetMenuItemCheckedState(bool isChecked);
 
@@ -126,12 +135,19 @@ private:
 	void InvalidateSearch();
 	void ClearResults();
 
+	void UpdateModelSelection();
+	void ApplySelectedClassification();
+	void ShowAssignedClassifications();
+	void ShowModelDetails(const GS::UniString& caption, const GS::Array<GS::UniString>& lines);
+	void ShowNormalMetadata();
+	void SetDetailsText(const GS::Array<GS::UniString>& lines);
 	void ShowSearchResultMetadata(const BSDDService::SearchResult& item);
 	void ShowDictionaryMetadata(const BSDDService::DictionaryInfo& item);
 	void SetMetadataLines(const GS::Array<GS::UniString>& lines);
 	void ClearMetadata();
 
 	static GSErrCode PaletteControlCallBack(Int32 paletteId, API_PaletteMessageID messageID, GS::IntPtr param);
+	static GSErrCode OnModelSelectionChanged(const API_Neig* element);
 
 	BSDDPalette();
 
