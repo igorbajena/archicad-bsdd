@@ -20,6 +20,11 @@
 /* [  1] */		"Open bSDD Palette"
 }
 
+'STR#' 32501 "IFC Export Menu" {
+/* [   ] */		"bSDD IFC"
+/* [  1] */		"Export bSDD classifications to IFC"
+}
+
 'GICN' 32530 "bSDD Logo" {
 	"bsdd_logo"
 }
